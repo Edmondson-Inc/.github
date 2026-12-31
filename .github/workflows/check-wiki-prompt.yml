@@ -1,0 +1,86 @@
+name: Check wiki prompt in PR templates
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  wiki-prompt:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check changed PR templates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from urllib.parse import quote
+          from urllib.request import urlopen
+
+          def get_json(endpoint, *options):
+              output = subprocess.check_output(
+                  ["gh", "api", *options, endpoint], text=True
+              )
+              return json.loads(output)
+
+          local_template = re.compile(
+              r"(?:(?:\.github|docs)/)?(?:pull_request_template\.md|"
+              r"pull_request_template/.+\.md)",
+              re.IGNORECASE,
+          )
+          repository = os.environ["GITHUB_REPOSITORY"]
+          pull = f"repos/{repository}/pulls/{os.environ['PR_NUMBER']}"
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
+              expected_head = json.load(event)["pull_request"]["head"]["sha"]
+          pull_request = get_json(pull)
+          if pull_request["head"]["sha"] != expected_head:
+              sys.exit("This pull request changed while the check was starting. Check the latest run.")
+          pages = get_json(f"{pull}/files?per_page=100", "--paginate", "--slurp")
+          files = [file for page in pages for file in page]
+          if get_json(pull)["head"]["sha"] != expected_head:
+              sys.exit("This pull request changed while listing files. Check the latest run.")
+          if len(files) != pull_request["changed_files"]:
+              sys.exit("Could not enumerate every changed file in this pull request.")
+
+          templates = [
+              file["filename"]
+              for file in files
+              if file["status"] != "removed" and local_template.fullmatch(file["filename"])
+          ]
+          if not templates:
+              sys.exit("No changed pull request templates to check.")
+
+          shared_url = "https://raw.githubusercontent.com/Edmondson-Inc/.github/main/pull_request_template.md"
+          with urlopen(shared_url, timeout=15) as response:
+              shared_text = response.read().decode("utf-8")
+          prefix = "Does this change require wiki updates?"
+          prompts = [line for line in shared_text.splitlines() if line.startswith(prefix)]
+          if len(prompts) != 1:
+              sys.exit("Could not identify the wiki prompt in the shared template.")
+
+          missing = []
+          for path in templates:
+              endpoint = f"repos/{repository}/contents/{quote(path)}?ref={os.environ['GITHUB_SHA']}"
+              template = get_json(endpoint)
+              body = base64.b64decode(template["content"]).decode("utf-8")
+              if prompts[0] not in body:
+                  missing.append(path)
+
+          for path in missing:
+              print(f"Missing the shared wiki prompt in {path!r}", file=sys.stderr)
+          if missing:
+              sys.exit(f"Add this prompt to each flagged template: {prompts[0]}")
+          print(f"Wiki prompt verified in {len(templates)} changed template(s).")
+          PY
