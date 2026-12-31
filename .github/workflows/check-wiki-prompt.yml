@@ -60,7 +60,8 @@ jobs:
               if file["status"] != "removed" and local_template.fullmatch(file["filename"])
           ]
           if not templates:
-              sys.exit("No changed pull request templates to check.")
+              print("No changed pull request templates to check.")
+              sys.exit(0)
 
           shared_url = "https://raw.githubusercontent.com/Edmondson-Inc/.github/main/pull_request_template.md"
           with urlopen(shared_url, timeout=15) as response:
